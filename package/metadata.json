@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "i-machine-things"
+            }
+        ],
+        "Category": "Online Services",
+        "Description": "Views, clones, stars and referrers for your GitHub repositories, with history kept past GitHub's 14 days",
+        "Icon": "office-chart-bar",
+        "Id": "io.github.imachinethings.githubtraffic",
+        "License": "GPL-2.0-or-later",
+        "Name": "GitHub Traffic",
+        "Version": "0.1.0",
+        "Website": "https://github.com/i-machine-things/plasma-github-traffic"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

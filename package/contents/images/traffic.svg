@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22">
+  <defs>
+    <style type="text/css" id="current-color-scheme">
+      .ColorScheme-Text { color:#232629; }
+    </style>
+  </defs>
+  <!-- Bar chart: baseline and four rising bars -->
+  <path class="ColorScheme-Text" style="fill:currentColor"
+        d="M3 18h16v1H3z
+           M4 13h3v4H4z
+           M8 10h3v7H8z
+           M12 11h3v6h-3z
+           M16 5h3v12h-3z"/>
+</svg>

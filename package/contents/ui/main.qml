@@ -95,13 +95,19 @@ PlasmoidItem {
             if (job.online) {
                 root.busy = false;
             }
-            if (current && newest) {
+            // An online reply for the current settings always reports how the
+            // fetch went; only the newest reply may replace the summary.
+            let resummarize = false;
+            if (current && (newest || job.online)) {
                 try {
                     const parsed = JSON.parse(data["stdout"]);
-                    if (parsed.totals) {
+                    if (parsed.totals && newest) {
                         root.summary = parsed;
                         root.summaryKey = job.settings;
                         root.summarySeq = job.seq;
+                    } else if (parsed.totals && !parsed.error) {
+                        // Newer data was saved than the summary on screen shows.
+                        resummarize = true;
                     }
                     if (job.online || parsed.error) {
                         root.errorText = parsed.error;
@@ -112,7 +118,9 @@ PlasmoidItem {
                     root.errorText = lines[lines.length - 1] || i18n("Could not read traffic data");
                 }
             }
-            if (root.fetchAfterSummary && !root.busy) {
+            if (resummarize) {
+                root.summarize(false);
+            } else if (root.fetchAfterSummary && !root.busy) {
                 root.refresh();
             } else if (job.online && !current) {
                 // Settings changed while this fetch ran: show the saved data for the new ones.

@@ -10,7 +10,7 @@ MouseArea {
     id: compact
 
     readonly property bool vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
-    readonly property bool showCount: !vertical && root.traffic !== null
+    readonly property bool showCount: !vertical && root.traffic !== null && root.traffic.totals !== undefined
 
     hoverEnabled: true
     acceptedButtons: Qt.LeftButton | Qt.MiddleButton

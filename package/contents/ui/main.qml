@@ -20,14 +20,28 @@ PlasmoidItem {
     // 3:1 contrast on both light and dark backgrounds.
     readonly property color barColor: Kirigami.ColorUtils.tintWithAlpha(
         Kirigami.Theme.highlightColor, Kirigami.Theme.textColor, 0.25)
-    // Run an online fetch as soon as the pending offline summary returns.
+    // A fetch asked for by a settings change; starts once nothing else runs.
     property bool fetchAfterSummary: false
+    // Running helper commands: command -> {online, settings}.
+    property var jobs: ({})
 
     readonly property string helper: decodeURIComponent(
         Qt.resolvedUrl("../code/github_traffic.py").toString().replace(/^file:\/\//, ""))
 
     function quote(s) {
         return "'" + String(s).replace(/'/g, "'\\''") + "'";
+    }
+
+    // What a result depends on; results for other settings are not shown.
+    function settingsKey() {
+        return [Plasmoid.configuration.days, Plasmoid.configuration.repos.trim(),
+                Plasmoid.configuration.includeForks].join("\n");
+    }
+
+    function run(online) {
+        const c = command(!online);
+        jobs[c] = { online: online, settings: settingsKey() };
+        runner.connectSource(c);
     }
 
     function command(offline) {
@@ -50,13 +64,14 @@ PlasmoidItem {
             return;
         }
         busy = true;
-        runner.connectSource(command(false));
+        fetchAfterSummary = false;
+        run(true);
     }
 
     // Re-read saved history (fast, no network), optionally followed by a fetch.
     function summarize(thenFetch) {
         fetchAfterSummary = fetchAfterSummary || thenFetch;
-        runner.connectSource(command(true));
+        run(false);
     }
 
     P5Support.DataSource {
@@ -64,26 +79,31 @@ PlasmoidItem {
         engine: "executable"
         onNewData: (source, data) => {
             disconnectSource(source);
-            const online = source.indexOf("--offline") < 0;
-            if (online) {
+            const job = root.jobs[source] || { online: false, settings: "" };
+            delete root.jobs[source];
+            const current = job.settings === root.settingsKey();
+            if (job.online) {
                 root.busy = false;
             }
-            try {
-                const parsed = JSON.parse(data["stdout"]);
-                root.traffic = parsed;
-                if (online || parsed.error) {
-                    root.errorText = parsed.error;
-                    root.warnings = parsed.warnings;
+            if (current) {
+                try {
+                    const parsed = JSON.parse(data["stdout"]);
+                    if (parsed.totals) {
+                        root.traffic = parsed;
+                    }
+                    if (job.online || parsed.error) {
+                        root.errorText = parsed.error;
+                        root.warnings = parsed.warnings;
+                    }
+                } catch (e) {
+                    const lines = (data["stderr"] || "").trim().split("\n");
+                    root.errorText = lines[lines.length - 1] || i18n("Could not read traffic data");
                 }
-            } catch (e) {
-                const lines = (data["stderr"] || "").trim().split("\n");
-                root.errorText = lines[lines.length - 1] || i18n("Could not read traffic data");
             }
-            if (!online && root.fetchAfterSummary) {
-                root.fetchAfterSummary = false;
+            if (root.fetchAfterSummary && !root.busy) {
                 root.refresh();
-            } else if (online && root.traffic && root.traffic.days !== Plasmoid.configuration.days) {
-                // The period changed while this fetch was running.
+            } else if (job.online && !current) {
+                // Settings changed while this fetch ran: show the saved data for the new ones.
                 root.summarize(false);
             }
         }

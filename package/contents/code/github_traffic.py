@@ -34,7 +34,8 @@ HISTORY_VERSION = 1
 def data_dir():
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     path = os.path.join(base, "plasma-github-traffic")
-    os.makedirs(path, exist_ok=True)
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    os.chmod(path, 0o700)  # also tighten a folder made before this was set
     return path
 
 
@@ -129,32 +130,57 @@ class Client:
 # History file
 # --------------------------------------------------------------------------
 
+class HistoryError(Exception):
+    pass
+
+
 class History:
+    """The saved history. A file that cannot be read is left untouched: the
+    run reports it instead of starting over and overwriting it."""
+
     def __init__(self):
         self.path = os.path.join(data_dir(), "history.json")
         self.lock_file = open(os.path.join(data_dir(), "history.lock"), "w")
         fcntl.flock(self.lock_file, fcntl.LOCK_EX)
         try:
+            self.data = self._load()
+        except HistoryError:
+            self.close()
+            raise
+
+    def _load(self):
+        try:
             with open(self.path) as f:
-                self.data = json.load(f)
-        except (OSError, ValueError):
-            self.data = {}
+                os.fchmod(f.fileno(), 0o600)  # also tighten a file saved before this was set
+                data = json.load(f)
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError) as e:
+            raise HistoryError("Could not read %s: %s" % (self.path, e))
+        if not isinstance(data, dict) or not isinstance(data.get("repos", {}), dict):
+            raise HistoryError("%s is not a traffic history file" % self.path)
+        self.data = data
         self.data.setdefault("version", HISTORY_VERSION)
         self.data.setdefault("login", "")
         self.data.setdefault("lastFetch", "")
         self.data.setdefault("coverageStart", "")
         self.data.setdefault("latestDate", "")
         self.data.setdefault("repos", {})
+        return self.data
 
     def repo(self, full_name):
         r = self.data["repos"].setdefault(full_name, {})
-        for key in ("views", "clones", "stars", "meta", "referrers", "windowUniques"):
+        for key in ("views", "clones", "stars", "meta", "windowUniques"):
             r.setdefault(key, {})
+        r.setdefault("referrers", [])
         return r
 
     def save(self):
+        # Owner-only: the file names private repositories.
         tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
             json.dump(self.data, f, separators=(",", ":"))
         os.replace(tmp, self.path)
 
@@ -196,6 +222,17 @@ def day_of(timestamp):
     return timestamp[:10]
 
 
+def valid_referrers(records):
+    """GitHub's referrer list, or None if it is not the documented shape."""
+    if not isinstance(records, list):
+        return None
+    for r in records:
+        if not (isinstance(r, dict) and isinstance(r.get("referrer"), str)
+                and isinstance(r.get("count", 0), int) and isinstance(r.get("uniques", 0), int)):
+            return None
+    return records
+
+
 def fetch(history, args, warnings):
     client = Client(get_token())
     user, _ = client.get("/user")
@@ -209,7 +246,14 @@ def fetch(history, args, warnings):
     selected = []
     for r in repos:
         perms = r.get("permissions") or {}
+        h = history.repo(r["full_name"])
+        old_id = h["meta"].get("id")
+        if old_id is not None and old_id != r.get("id"):
+            # A new repository under a deleted one's name: its traffic is not ours.
+            del history.data["repos"][r["full_name"]]
+            h = history.repo(r["full_name"])
         meta = {
+            "id": r.get("id"),
             "fullName": r["full_name"],
             "name": r["name"],
             "owner": r["owner"]["login"],
@@ -217,23 +261,32 @@ def fetch(history, args, warnings):
             "private": bool(r.get("private")),
             "archived": bool(r.get("archived")),
             "url": r["html_url"],
+            "created": (r.get("created_at") or "")[:10],
             "canPush": bool(perms.get("push") or perms.get("admin")),
         }
-        h = history.repo(r["full_name"])
         h["meta"] = meta
         h["stars"][today] = r.get("stargazers_count", 0)
         if is_selected(meta, login, args.patterns, args.forks):
             selected.append(r["full_name"])
+    # Repositories that left this list (deleted, or access lost) drop out of
+    # the summary, though their history stays saved.
+    history.data["inventory"] = sorted(r["full_name"] for r in repos)
 
     def fetch_one(full):
         out = {"full": full}
         try:
             out["views"], _ = client.get("/repos/%s/traffic/views" % full)
             out["clones"], _ = client.get("/repos/%s/traffic/clones" % full)
-            if out["views"].get("count", 0) > 0:
-                out["referrers"], _ = client.get("/repos/%s/traffic/popular/referrers" % full)
         except GitHubError as e:
             out["error"] = str(e)
+            return out
+        if out["views"].get("count", 0) > 0:
+            try:
+                out["referrers"], _ = client.get("/repos/%s/traffic/popular/referrers" % full)
+            except GitHubError as e:
+                out["referrerError"] = str(e)
+        else:
+            out["referrers"] = []
         return out
 
     with ThreadPoolExecutor(max_workers=8) as pool:
@@ -242,12 +295,13 @@ def fetch(history, args, warnings):
     # GitHub caches traffic per repo, so repos can report different 14-day
     # windows. The period ends on the most common window end, so the chart
     # does not show trailing "zero" days that simply are not reported yet.
-    ends = []
+    ends, read = [], 0
     for res in results:
         full = res["full"]
         if "error" in res:
             warnings.append("%s: %s" % (full, res["error"]))
             continue
+        read += 1
         h = history.repo(full)
         window = set()
         for kind in ("views", "clones"):
@@ -264,8 +318,17 @@ def fetch(history, args, warnings):
             "views": res["views"].get("uniques", 0),
             "clones": res["clones"].get("uniques", 0),
         }
-        h["referrers"] = res.get("referrers", [])
+        if "referrerError" in res:
+            warnings.append("%s referrers: %s" % (full, res["referrerError"]))
+        elif valid_referrers(res.get("referrers")) is None:
+            warnings.append("%s referrers: unexpected reply from GitHub" % full)
+        else:
+            h["referrers"] = res["referrers"]
+            h["referrersFetched"] = today
 
+    if selected and not read:
+        raise GitHubError("Could not read traffic for any repository (%s)"
+                          % results[0]["error"])
     if ends:
         counts = Counter(ends)
         history.data["latestDate"] = max(ends, key=lambda d: (counts[d], d))
@@ -290,15 +353,20 @@ def summarize(history, args, error, warnings):
     dates = date_range(end, days)
     prev_dates = date_range(dates[0], days + 1)[:-1]
     coverage = data.get("coverageStart") or dates[0]
-    has_prev = coverage <= prev_dates[0]
+    today = dt.datetime.now(dt.timezone.utc).date()
+    referrers_since = (today - dt.timedelta(days=API_WINDOW_DAYS)).isoformat()
+    inventory = data.get("inventory")
+    # A comparison needs the previous period known for every repository in it.
+    has_prev = True
+    stars_since = None
 
     def series(h, kind, ds, idx):
         return [h[kind].get(d, [0, 0])[idx] for d in ds]
 
     def stars_at(h, day):
-        """Star count on the latest snapshot on or before `day`."""
+        """(date, star count) of the latest snapshot on or before `day`."""
         snaps = sorted(k for k in h["stars"] if k <= day)
-        return h["stars"][snaps[-1]] if snaps else None
+        return (snaps[-1], h["stars"][snaps[-1]]) if snaps else (None, None)
 
     repos_out = []
     totals = {"views": 0, "viewUniques": 0, "clones": 0, "cloneUniques": 0, "stars": 0,
@@ -312,8 +380,16 @@ def summarize(history, args, error, warnings):
         meta = h.get("meta") or {}
         if not meta or not is_selected(meta, login, args.patterns, args.forks):
             continue
-        for key in ("views", "clones", "stars", "referrers", "windowUniques"):
+        if inventory is not None and full not in inventory:
+            continue
+        for key in ("views", "clones", "stars", "windowUniques"):
             h.setdefault(key, {})
+        # GitHub lists every day of its window, zero days included, so a day
+        # missing from the history is unknown, not zero, unless the repository
+        # did not exist yet.
+        created = meta.get("created", "")
+        repo_has_prev = all(d in h["views"] or d < created for d in prev_dates)
+        has_prev = has_prev and repo_has_prev
         v = series(h, "views", dates, 0)
         vu = series(h, "views", dates, 1)
         c = series(h, "clones", dates, 0)
@@ -325,17 +401,22 @@ def summarize(history, args, error, warnings):
             daily["cloneUniques"][i] += cu[i]
         # GitHub's own 14-day unique count is exact; summing daily uniques
         # over-counts people who came back, so prefer it when windows match.
-        if h["windowUniques"] and h.get("window") == [dates[0], dates[-1]]:
+        # Otherwise the sum of daily uniques: an upper bound, flagged as such.
+        uniques_exact = bool(h["windowUniques"]) and h.get("window") == [dates[0], dates[-1]]
+        if uniques_exact:
             view_uniques = h["windowUniques"].get("views", 0)
             clone_uniques = h["windowUniques"].get("clones", 0)
         else:
             view_uniques, clone_uniques = sum(vu), sum(cu)
 
-        stars_now = stars_at(h, "9999-12-31") or 0
-        stars_then = stars_at(h, prev_dates[-1])
+        stars_now = stars_at(h, "9999-12-31")[1] or 0
+        then_day, stars_then = stars_at(h, prev_dates[-1])
         stars_delta = None if stars_then is None else stars_now - stars_then
         if stars_delta is None:
             stars_known = False
+        elif stars_since is None or then_day < stars_since:
+            stars_since = then_day
+        recent_referrers = h.get("referrersFetched", "") >= referrers_since
 
         repo = {
             "name": meta.get("name", full.split("/")[-1]),
@@ -346,15 +427,16 @@ def summarize(history, args, error, warnings):
             "fork": meta.get("fork", False),
             "views": sum(v), "viewUniques": view_uniques,
             "clones": sum(c), "cloneUniques": clone_uniques,
-            "viewsPrev": sum(series(h, "views", prev_dates, 0)),
-            "clonesPrev": sum(series(h, "clones", prev_dates, 0)),
+            "uniquesExact": uniques_exact,
+            "viewsPrev": sum(series(h, "views", prev_dates, 0)) if repo_has_prev else None,
+            "clonesPrev": sum(series(h, "clones", prev_dates, 0)) if repo_has_prev else None,
             "dailyViews": v, "dailyClones": c,
             "stars": stars_now, "starsDelta": stars_delta,
-            "referrers": h.get("referrers") or [],
+            "referrers": (valid_referrers(h.get("referrers")) or []) if recent_referrers else [],
         }
         repos_out.append(repo)
         for key in ("views", "viewUniques", "clones", "cloneUniques", "stars", "viewsPrev", "clonesPrev"):
-            totals[key] += repo[key]
+            totals[key] += repo[key] or 0
         totals["starsDelta"] += stars_delta or 0
 
         for ref in repo["referrers"]:
@@ -365,10 +447,12 @@ def summarize(history, args, error, warnings):
 
     if not has_prev:
         totals["viewsPrev"] = totals["clonesPrev"] = None
-        for r in repos_out:
-            r["viewsPrev"] = r["clonesPrev"] = None
     if not stars_known:
         totals["starsDelta"] = None
+    # Visitors are counted once per repository, so across several the sum is
+    # an upper bound too.
+    totals["uniquesExact"] = len(repos_out) == 1 and repos_out[0]["uniquesExact"]
+    totals["starsSince"] = stars_since if stars_known else None
 
     several_owners = len({r["owner"] for r in repos_out}) > 1
     for r in repos_out:
@@ -401,7 +485,13 @@ def main():
     args.patterns = parse_patterns(args.repos)
 
     error, warnings = "", []
-    history = History()
+    try:
+        history = History()
+    except HistoryError as e:
+        json.dump({"ok": False, "error": str(e), "warnings": [], "lastFetch": ""},
+                  sys.stdout, separators=(",", ":"))
+        sys.stdout.write("\n")
+        return
     try:
         if not args.offline:
             try:

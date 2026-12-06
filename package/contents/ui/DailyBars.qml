@@ -78,14 +78,23 @@ Item {
                     width: Math.max(0, bars.slot - chart.gap)
                     height: bars.height
 
-                    Rectangle {
+                    // Rounded top only: a fully rounded bar whose bottom corners
+                    // are clipped off (per-corner radii need Qt 6.7).
+                    Item {
+                        id: bar
+                        readonly property real radius: Math.max(0, Math.min(4, width / 2))
                         anchors.bottom: parent.bottom
                         width: parent.width
                         height: slot.value > 0 ? Math.max(2, parent.height * slot.value / chart.maxValue) : 0
-                        topLeftRadius: Math.max(0, Math.min(4, width / 2))
-                        topRightRadius: topLeftRadius
-                        color: chart.barColor
+                        clip: true
                         opacity: slot.active ? 1 : 0.4
+
+                        Rectangle {
+                            width: parent.width
+                            height: parent.height + bar.radius
+                            radius: bar.radius
+                            color: chart.barColor
+                        }
                     }
 
                     // Days before history began: a flat grey stub, not a zero.
@@ -122,7 +131,7 @@ Item {
             height: readoutColumn.implicitHeight + Kirigami.Units.smallSpacing * 2
             radius: Kirigami.Units.cornerRadius
             color: Kirigami.Theme.backgroundColor
-            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.2)
+            border.color: Qt.rgba(Kirigami.Theme.textColor.r, Kirigami.Theme.textColor.g, Kirigami.Theme.textColor.b, 0.2)
 
             ColumnLayout {
                 id: readoutColumn

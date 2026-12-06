@@ -37,8 +37,12 @@ kpackagetool6 -t Plasma/Applet -r io.github.imachinethings.githubtraffic
 
 ## What it shows
 
-- **Views, Clones, Stars**: totals for the period. Once there is a full previous
-  period saved, each total shows its change (▲/▼ and %).
+- **Views, Clones**: totals for the period. Once a full previous period is saved
+  for every repository shown, each total shows its change (▲/▼ and %). Unique
+  counts are GitHub's exact figure for its own 14-day window; for other periods
+  they are sums of daily uniques, shown as "up to" (and ≤ in the list).
+- **Stars**: the current count, with the absolute change (+/−) since the day
+  before the period, once a star count from that day or earlier is saved.
 - **Daily chart**: hover a bar for the date and counts.
 - **Repository list**: sorted by the selected tab. Click a row to open its
   GitHub traffic page. 🔒 marks private repositories.

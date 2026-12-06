@@ -16,6 +16,13 @@ ColumnLayout {
     readonly property string key: root.metric === 1 ? "clones" : "views"
     readonly property string uniqueKey: root.metric === 1 ? "cloneUniques" : "viewUniques"
 
+    // Summed daily uniques count a returning visitor once per day, so unless
+    // GitHub gave the exact figure for the period it is an upper bound.
+    function uniquesText(count, exact) {
+        return exact ? i18n("%1 unique", Fmt.compact(count))
+                     : i18n("up to %1 unique", Fmt.compact(count));
+    }
+
     function previousTooltip(previous) {
         if (!hasData || previous === null || previous === undefined) {
             return "";
@@ -58,7 +65,7 @@ ColumnLayout {
             width: kpis.tileWidth
             label: i18n("Views")
             value: full.hasData ? full.t.totals.views : null
-            detail: full.hasData ? i18n("%1 unique", Fmt.compact(full.t.totals.viewUniques)) : ""
+            detail: full.hasData ? full.uniquesText(full.t.totals.viewUniques, full.t.totals.uniquesExact === true) : ""
             previous: full.hasData ? full.t.totals.viewsPrev : null
             changeTooltip: full.previousTooltip(full.hasData ? full.t.totals.viewsPrev : null)
         }
@@ -67,7 +74,7 @@ ColumnLayout {
             width: kpis.tileWidth
             label: i18n("Clones")
             value: full.hasData ? full.t.totals.clones : null
-            detail: full.hasData ? i18n("%1 unique", Fmt.compact(full.t.totals.cloneUniques)) : ""
+            detail: full.hasData ? full.uniquesText(full.t.totals.cloneUniques, full.t.totals.uniquesExact === true) : ""
             previous: full.hasData ? full.t.totals.clonesPrev : null
             changeTooltip: full.previousTooltip(full.hasData ? full.t.totals.clonesPrev : null)
         }
@@ -77,7 +84,8 @@ ColumnLayout {
             label: i18n("Stars")
             value: full.hasData ? full.t.totals.stars : null
             change: full.hasData ? full.t.totals.starsDelta : null
-            changeTooltip: full.hasData ? i18np("Change over the last day", "Change over the last %1 days", full.t.days) : ""
+            changeTooltip: full.hasData && full.t.totals.starsSince
+                ? i18n("Change since %1", Fmt.formatDay(full.t.totals.starsSince, "d MMM")) : ""
         }
     }
 
@@ -267,7 +275,9 @@ ColumnLayout {
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 3
                 }
                 PC3.Label {
-                    text: Fmt.compact(repoItem.modelData[full.uniqueKey])
+                    // "≤": a sum of daily uniques, not GitHub's exact count.
+                    text: (repoItem.modelData.uniquesExact === true ? "" : "≤")
+                          + Fmt.compact(repoItem.modelData[full.uniqueKey] ?? 0)
                     horizontalAlignment: Text.AlignRight
                     opacity: 0.7
                     font.features: { "tnum": 1 }

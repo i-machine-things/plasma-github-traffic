@@ -16,11 +16,23 @@ ColumnLayout {
     readonly property string key: root.metric === 1 ? "clones" : "views"
     readonly property string uniqueKey: root.metric === 1 ? "cloneUniques" : "viewUniques"
 
-    // Summed daily uniques count a returning visitor once per day, so unless
-    // GitHub gave the exact figure for the period it is an upper bound.
-    function uniquesText(count, exact) {
-        return exact ? i18n("%1 unique", Fmt.compact(count))
-                     : i18n("up to %1 unique", Fmt.compact(count));
+    // kind: "exact" (GitHub's figure), "upTo" (summed daily uniques over a
+    // fully known period: an upper bound) or "partial" (some days unknown).
+    function uniquesText(count, kind) {
+        if (kind === "exact") {
+            return i18n("%1 unique", Fmt.compact(count));
+        }
+        if (kind === "upTo") {
+            return i18n("up to %1 unique", Fmt.compactUp(count));
+        }
+        return i18n("%1 unique, partial", Fmt.compact(count));
+    }
+
+    function uniquesCell(count, kind) {
+        if (kind === "exact") {
+            return Fmt.compact(count);
+        }
+        return kind === "upTo" ? "≤" + Fmt.compactUp(count) : "–";
     }
 
     function previousTooltip(previous) {
@@ -65,7 +77,7 @@ ColumnLayout {
             width: kpis.tileWidth
             label: i18n("Views")
             value: full.hasData ? full.t.totals.views : null
-            detail: full.hasData ? full.uniquesText(full.t.totals.viewUniques, full.t.totals.uniquesExact === true) : ""
+            detail: full.hasData ? full.uniquesText(full.t.totals.viewUniques, full.t.totals.viewUniquesKind) : ""
             previous: full.hasData ? full.t.totals.viewsPrev : null
             changeTooltip: full.previousTooltip(full.hasData ? full.t.totals.viewsPrev : null)
         }
@@ -74,7 +86,7 @@ ColumnLayout {
             width: kpis.tileWidth
             label: i18n("Clones")
             value: full.hasData ? full.t.totals.clones : null
-            detail: full.hasData ? full.uniquesText(full.t.totals.cloneUniques, full.t.totals.uniquesExact === true) : ""
+            detail: full.hasData ? full.uniquesText(full.t.totals.cloneUniques, full.t.totals.cloneUniquesKind) : ""
             previous: full.hasData ? full.t.totals.clonesPrev : null
             changeTooltip: full.previousTooltip(full.hasData ? full.t.totals.clonesPrev : null)
         }
@@ -275,9 +287,9 @@ ColumnLayout {
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 3
                 }
                 PC3.Label {
-                    // "≤": a sum of daily uniques, not GitHub's exact count.
-                    text: (repoItem.modelData.uniquesExact === true ? "" : "≤")
-                          + Fmt.compact(repoItem.modelData[full.uniqueKey] ?? 0)
+                    // "≤": a sum of daily uniques; "–": some days not recorded.
+                    text: full.uniquesCell(repoItem.modelData[full.uniqueKey] ?? 0,
+                                           repoItem.modelData[full.uniqueKey + "Kind"] ?? "partial")
                     horizontalAlignment: Text.AlignRight
                     opacity: 0.7
                     font.features: { "tnum": 1 }

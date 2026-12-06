@@ -248,10 +248,17 @@ def fetch(history, args, warnings):
         perms = r.get("permissions") or {}
         h = history.repo(r["full_name"])
         old_id = h["meta"].get("id")
+        created = (r.get("created_at") or "")[:10]
         if old_id is not None and old_id != r.get("id"):
             # A new repository under a deleted one's name: its traffic is not ours.
             del history.data["repos"][r["full_name"]]
             h = history.repo(r["full_name"])
+        elif old_id is None and created:
+            # Saved before ids were kept: any day before this repository was
+            # created belongs to an earlier one with the same name.
+            for kind in ("views", "clones", "stars"):
+                for d in [d for d in h[kind] if d < created]:
+                    del h[kind][d]
         meta = {
             "id": r.get("id"),
             "fullName": r["full_name"],
@@ -261,7 +268,7 @@ def fetch(history, args, warnings):
             "private": bool(r.get("private")),
             "archived": bool(r.get("archived")),
             "url": r["html_url"],
-            "created": (r.get("created_at") or "")[:10],
+            "created": created,
             "canPush": bool(perms.get("push") or perms.get("admin")),
         }
         h["meta"] = meta
@@ -357,8 +364,8 @@ def summarize(history, args, error, warnings):
     referrers_since = (today - dt.timedelta(days=API_WINDOW_DAYS)).isoformat()
     inventory = data.get("inventory")
     # A comparison needs the previous period known for every repository in it.
-    has_prev = True
-    stars_since = None
+    has_prev = {"views": True, "clones": True}
+    star_baselines = set()
 
     def series(h, kind, ds, idx):
         return [h[kind].get(d, [0, 0])[idx] for d in ds]
@@ -388,8 +395,13 @@ def summarize(history, args, error, warnings):
         # missing from the history is unknown, not zero, unless the repository
         # did not exist yet.
         created = meta.get("created", "")
-        repo_has_prev = all(d in h["views"] or d < created for d in prev_dates)
-        has_prev = has_prev and repo_has_prev
+
+        def known(kind, ds):
+            return all(d in h[kind] or d < created for d in ds)
+
+        repo_prev = {kind: known(kind, prev_dates) for kind in ("views", "clones")}
+        for kind in has_prev:
+            has_prev[kind] = has_prev[kind] and repo_prev[kind]
         v = series(h, "views", dates, 0)
         vu = series(h, "views", dates, 1)
         c = series(h, "clones", dates, 0)
@@ -401,8 +413,11 @@ def summarize(history, args, error, warnings):
             daily["cloneUniques"][i] += cu[i]
         # GitHub's own 14-day unique count is exact; summing daily uniques
         # over-counts people who came back, so prefer it when windows match.
-        # Otherwise the sum of daily uniques: an upper bound, flagged as such.
+        # Otherwise the sum of daily uniques is an upper bound ("upTo"), but
+        # only if every day of the period is known; if not it is "partial".
         uniques_exact = bool(h["windowUniques"]) and h.get("window") == [dates[0], dates[-1]]
+        kinds = {kind: "exact" if uniques_exact else ("upTo" if known(kind, dates) else "partial")
+                 for kind in ("views", "clones")}
         if uniques_exact:
             view_uniques = h["windowUniques"].get("views", 0)
             clone_uniques = h["windowUniques"].get("clones", 0)
@@ -414,8 +429,8 @@ def summarize(history, args, error, warnings):
         stars_delta = None if stars_then is None else stars_now - stars_then
         if stars_delta is None:
             stars_known = False
-        elif stars_since is None or then_day < stars_since:
-            stars_since = then_day
+        else:
+            star_baselines.add(then_day)
         recent_referrers = h.get("referrersFetched", "") >= referrers_since
 
         repo = {
@@ -427,9 +442,9 @@ def summarize(history, args, error, warnings):
             "fork": meta.get("fork", False),
             "views": sum(v), "viewUniques": view_uniques,
             "clones": sum(c), "cloneUniques": clone_uniques,
-            "uniquesExact": uniques_exact,
-            "viewsPrev": sum(series(h, "views", prev_dates, 0)) if repo_has_prev else None,
-            "clonesPrev": sum(series(h, "clones", prev_dates, 0)) if repo_has_prev else None,
+            "viewUniquesKind": kinds["views"], "cloneUniquesKind": kinds["clones"],
+            "viewsPrev": sum(series(h, "views", prev_dates, 0)) if repo_prev["views"] else None,
+            "clonesPrev": sum(series(h, "clones", prev_dates, 0)) if repo_prev["clones"] else None,
             "dailyViews": v, "dailyClones": c,
             "stars": stars_now, "starsDelta": stars_delta,
             "referrers": (valid_referrers(h.get("referrers")) or []) if recent_referrers else [],
@@ -445,14 +460,20 @@ def summarize(history, args, error, warnings):
             agg["uniques"] += ref.get("uniques", 0)
             agg["repos"].append(repo["name"])
 
-    if not has_prev:
-        totals["viewsPrev"] = totals["clonesPrev"] = None
-    if not stars_known:
+    for kind in has_prev:
+        if not has_prev[kind]:
+            totals[kind + "Prev"] = None
+    # One "since" date only: a total over different baseline days is not a
+    # change over any single interval.
+    if not stars_known or len(star_baselines) > 1:
         totals["starsDelta"] = None
-    # Visitors are counted once per repository, so across several the sum is
-    # an upper bound too.
-    totals["uniquesExact"] = len(repos_out) == 1 and repos_out[0]["uniquesExact"]
-    totals["starsSince"] = stars_since if stars_known else None
+    totals["starsSince"] = min(star_baselines) if totals["starsDelta"] is not None and star_baselines else None
+    # Visitors are counted once per repository, so across several even exact
+    # counts only add up to an upper bound.
+    for key in ("viewUniquesKind", "cloneUniquesKind"):
+        found = {r[key] for r in repos_out}
+        totals[key] = ("partial" if "partial" in found else
+                       "exact" if found == {"exact"} and len(repos_out) == 1 else "upTo")
 
     several_owners = len({r["owner"] for r in repos_out}) > 1
     for r in repos_out:

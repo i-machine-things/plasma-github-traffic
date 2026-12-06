@@ -15,6 +15,15 @@ function compact(n) {
     return trim(n / 1e6) + "M";
 }
 
+// Like compact(), but never rounds down: for upper bounds (10,049 -> 10.1K).
+function compactUp(n) {
+    if (n === null || n === undefined || isNaN(n) || Math.abs(n) < 10000) {
+        return compact(n);
+    }
+    const step = Math.abs(n) < 1e5 ? 100 : Math.abs(n) < 1e6 ? 1000 : Math.abs(n) < 1e8 ? 1e5 : 1e6;
+    return compact(Math.ceil(n / step) * step);
+}
+
 function trim(x) {
     return (Math.abs(x) < 100 ? x.toFixed(1) : Math.round(x).toString()).replace(/\.0$/, "");
 }

@@ -9,8 +9,21 @@ import "format.js" as Fmt
 PlasmoidItem {
     id: root
 
-    // Last summary printed by the helper (see code/github_traffic.py).
-    property var traffic: null
+    // What a summary depends on; one made for other settings is not shown.
+    readonly property string currentKey: [Plasmoid.configuration.days, Plasmoid.configuration.repos.trim(),
+                                          Plasmoid.configuration.includeForks].join("\n")
+    // Last summary printed by the helper (see code/github_traffic.py), the
+    // settings it was made for, and the request it answered.
+    property var summary: null
+    property string summaryKey: ""
+    property int summarySeq: -1
+    property int nextSeq: 0
+    readonly property var traffic: summaryKey === currentKey ? summary : null
+    // Problems reported for other settings no longer apply.
+    onCurrentKeyChanged: {
+        errorText = "";
+        warnings = [];
+    }
     property bool busy: false
     property string errorText: ""
     property var warnings: []
@@ -22,7 +35,7 @@ PlasmoidItem {
         Kirigami.Theme.highlightColor, Kirigami.Theme.textColor, 0.25)
     // A fetch asked for by a settings change; starts once nothing else runs.
     property bool fetchAfterSummary: false
-    // Running helper commands: command -> {online, settings}.
+    // Running helper commands: command -> {online, settings, seq}.
     property var jobs: ({})
 
     readonly property string helper: decodeURIComponent(
@@ -32,15 +45,9 @@ PlasmoidItem {
         return "'" + String(s).replace(/'/g, "'\\''") + "'";
     }
 
-    // What a result depends on; results for other settings are not shown.
-    function settingsKey() {
-        return [Plasmoid.configuration.days, Plasmoid.configuration.repos.trim(),
-                Plasmoid.configuration.includeForks].join("\n");
-    }
-
     function run(online) {
         const c = command(!online);
-        jobs[c] = { online: online, settings: settingsKey() };
+        jobs[c] = { online: online, settings: currentKey, seq: nextSeq++ };
         runner.connectSource(c);
     }
 
@@ -79,17 +86,22 @@ PlasmoidItem {
         engine: "executable"
         onNewData: (source, data) => {
             disconnectSource(source);
-            const job = root.jobs[source] || { online: false, settings: "" };
+            const job = root.jobs[source] || { online: false, settings: "", seq: -1 };
             delete root.jobs[source];
-            const current = job.settings === root.settingsKey();
+            const current = job.settings === root.currentKey;
+            // Replies can arrive out of order: an older request's reply must
+            // not replace what a newer one already showed.
+            const newest = !(root.summaryKey === job.settings && job.seq < root.summarySeq);
             if (job.online) {
                 root.busy = false;
             }
-            if (current) {
+            if (current && newest) {
                 try {
                     const parsed = JSON.parse(data["stdout"]);
                     if (parsed.totals) {
-                        root.traffic = parsed;
+                        root.summary = parsed;
+                        root.summaryKey = job.settings;
+                        root.summarySeq = job.seq;
                     }
                     if (job.online || parsed.error) {
                         root.errorText = parsed.error;

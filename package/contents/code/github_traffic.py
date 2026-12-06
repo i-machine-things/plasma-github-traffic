@@ -134,6 +134,21 @@ class HistoryError(Exception):
     pass
 
 
+def valid_record(r):
+    """A saved repository record has the shapes summarize() reads."""
+    if not isinstance(r, dict):
+        return False
+    for key in ("views", "clones", "stars", "meta", "windowUniques", "windows"):
+        if not isinstance(r.get(key, {}), dict):
+            return False
+    for kind in ("views", "clones"):
+        for v in r.get(kind, {}).values():
+            if not (isinstance(v, list) and len(v) == 2 and all(isinstance(n, int) for n in v)):
+                return False
+    return (all(isinstance(n, int) for n in r.get("stars", {}).values())
+            and isinstance(r.get("referrersFetched", ""), str))
+
+
 class History:
     """The saved history. A file that cannot be read is left untouched: the
     run reports it instead of starting over and overwriting it."""
@@ -157,8 +172,12 @@ class History:
             data = {}
         except (OSError, ValueError) as e:
             raise HistoryError("Could not read %s: %s" % (self.path, e))
-        if not isinstance(data, dict) or not isinstance(data.get("repos", {}), dict):
+        if not (isinstance(data, dict) and isinstance(data.get("repos", {}), dict)
+                and all(valid_record(r) for r in data.get("repos", {}).values())):
             raise HistoryError("%s is not a traffic history file" % self.path)
+        for r in data.get("repos", {}).values():
+            if not isinstance(r.get("referrers", []), list):
+                r["referrers"] = []  # saved as {} by the first version
         self.data = data
         self.data.setdefault("version", HISTORY_VERSION)
         self.data.setdefault("login", "")
@@ -284,13 +303,13 @@ def fetch(history, args, warnings):
         try:
             out["views"], _ = client.get("/repos/%s/traffic/views" % full)
             out["clones"], _ = client.get("/repos/%s/traffic/clones" % full)
-        except GitHubError as e:
+        except (GitHubError, ValueError) as e:  # ValueError: a reply that is not JSON
             out["error"] = str(e)
             return out
         if out["views"].get("count", 0) > 0:
             try:
                 out["referrers"], _ = client.get("/repos/%s/traffic/popular/referrers" % full)
-            except GitHubError as e:
+            except (GitHubError, ValueError) as e:
                 out["referrerError"] = str(e)
         else:
             out["referrers"] = []
@@ -311,11 +330,16 @@ def fetch(history, args, warnings):
         read += 1
         h = history.repo(full)
         window = set()
+        h["windows"] = {}
         for kind in ("views", "clones"):
+            days_seen = set()
             for entry in res[kind].get(kind, []):
                 d = day_of(entry["timestamp"])
-                window.add(d)
+                days_seen.add(d)
                 h[kind][d] = [entry.get("count", 0), entry.get("uniques", 0)]
+            if days_seen:
+                h["windows"][kind] = [min(days_seen), max(days_seen)]
+            window |= days_seen
         if window:
             h["window"] = [min(window), max(window)]
             ends.append(max(window))
@@ -382,6 +406,7 @@ def summarize(history, args, error, warnings):
              "clones": [0] * days, "cloneUniques": [0] * days}
     stars_known = True
     referrers = {}
+    repo_referrer_days = {}
 
     for full, h in sorted(data["repos"].items()):
         meta = h.get("meta") or {}
@@ -399,7 +424,8 @@ def summarize(history, args, error, warnings):
         def known(kind, ds):
             return all(d in h[kind] or d < created for d in ds)
 
-        repo_prev = {kind: known(kind, prev_dates) for kind in ("views", "clones")}
+        # A change needs both periods known, for that metric.
+        repo_prev = {kind: known(kind, prev_dates) and known(kind, dates) for kind in ("views", "clones")}
         for kind in has_prev:
             has_prev[kind] = has_prev[kind] and repo_prev[kind]
         v = series(h, "views", dates, 0)
@@ -415,14 +441,16 @@ def summarize(history, args, error, warnings):
         # over-counts people who came back, so prefer it when windows match.
         # Otherwise the sum of daily uniques is an upper bound ("upTo"), but
         # only if every day of the period is known; if not it is "partial".
-        uniques_exact = bool(h["windowUniques"]) and h.get("window") == [dates[0], dates[-1]]
-        kinds = {kind: "exact" if uniques_exact else ("upTo" if known(kind, dates) else "partial")
-                 for kind in ("views", "clones")}
-        if uniques_exact:
-            view_uniques = h["windowUniques"].get("views", 0)
-            clone_uniques = h["windowUniques"].get("clones", 0)
-        else:
-            view_uniques, clone_uniques = sum(vu), sum(cu)
+        windows = h.get("windows") or {}
+        kinds, uniques = {}, {}
+        for kind, daily_uniques in (("views", vu), ("clones", cu)):
+            w = windows.get(kind, h.get("window"))  # one shared window in older history
+            if kind in h["windowUniques"] and w == [dates[0], dates[-1]]:
+                kinds[kind], uniques[kind] = "exact", h["windowUniques"][kind]
+            else:
+                kinds[kind] = "upTo" if known(kind, dates) else "partial"
+                uniques[kind] = sum(daily_uniques)
+        view_uniques, clone_uniques = uniques["views"], uniques["clones"]
 
         stars_now = stars_at(h, "9999-12-31")[1] or 0
         then_day, stars_then = stars_at(h, prev_dates[-1])
@@ -431,7 +459,7 @@ def summarize(history, args, error, warnings):
             stars_known = False
         else:
             star_baselines.add(then_day)
-        recent_referrers = h.get("referrersFetched", "") >= referrers_since
+        referrers_day = h.get("referrersFetched", "")
 
         repo = {
             "name": meta.get("name", full.split("/")[-1]),
@@ -447,13 +475,22 @@ def summarize(history, args, error, warnings):
             "clonesPrev": sum(series(h, "clones", prev_dates, 0)) if repo_prev["clones"] else None,
             "dailyViews": v, "dailyClones": c,
             "stars": stars_now, "starsDelta": stars_delta,
-            "referrers": (valid_referrers(h.get("referrers")) or []) if recent_referrers else [],
+            "referrers": valid_referrers(h.get("referrers")) or [],
         }
+        repo_referrer_days[full] = referrers_day
         repos_out.append(repo)
         for key in ("views", "viewUniques", "clones", "cloneUniques", "stars", "viewsPrev", "clonesPrev"):
             totals[key] += repo[key] or 0
         totals["starsDelta"] += stars_delta or 0
 
+
+    # Each reply covers the 14 days before it was fetched. Only replies from
+    # the latest fetch day describe the same "last 14 days"; older ones (a
+    # repository whose referrer request has failed since) are left out.
+    newest = max(repo_referrer_days.values(), default="")
+    for repo in repos_out:
+        if not newest or repo_referrer_days[repo["fullName"]] != newest or newest < referrers_since:
+            repo["referrers"] = []
         for ref in repo["referrers"]:
             agg = referrers.setdefault(ref["referrer"], {"referrer": ref["referrer"], "views": 0, "uniques": 0, "repos": []})
             agg["views"] += ref.get("count", 0)

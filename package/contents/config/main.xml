@@ -18,7 +18,21 @@
         <entry name="refreshMinutes" type="Int">
             <default>30</default>
         </entry>
-        <entry name="hideInactive" type="Bool">
+        <entry name="notifyNew" type="Bool">
+      <label>Notify about issues and pull requests opened by others</label>
+      <default>true</default>
+    </entry>
+    <entry name="alertMinutes" type="Int">
+      <label>Minutes between checks for new issues and pull requests</label>
+      <default>5</default>
+      <min>2</min>
+      <max>60</max>
+    </entry>
+    <entry name="alertsSeen" type="String">
+      <label>Time (as the helper writes it) of the newest alert seen in the Activity tab</label>
+      <default></default>
+    </entry>
+    <entry name="hideInactive" type="Bool">
             <default>true</default>
         </entry>
     </group>

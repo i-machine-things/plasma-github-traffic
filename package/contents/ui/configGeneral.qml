@@ -12,12 +12,16 @@ KCM.SimpleKCM {
     property int cfg_days
     property alias cfg_refreshMinutes: refreshBox.value
     property alias cfg_hideInactive: hideInactiveBox.checked
+    property alias cfg_notifyNew: notifyBox.checked
+    property alias cfg_alertMinutes: alertBox.value
 
     property string cfg_reposDefault
     property bool cfg_includeForksDefault
     property int cfg_daysDefault
     property int cfg_refreshMinutesDefault
     property bool cfg_hideInactiveDefault
+    property bool cfg_notifyNewDefault
+    property int cfg_alertMinutesDefault
 
     readonly property var periods: [7, 14, 30, 90]
 
@@ -62,6 +66,20 @@ KCM.SimpleKCM {
             id: hideInactiveBox
             Kirigami.FormData.label: i18n("List:")
             text: i18n("Hide repositories with no traffic")
+        }
+        QQC2.CheckBox {
+            id: notifyBox
+            Kirigami.FormData.label: i18n("Notifications:")
+            text: i18n("New issues and pull requests by others")
+        }
+        QQC2.SpinBox {
+            id: alertBox
+            Kirigami.FormData.label: i18n("Check for them every:")
+            enabled: notifyBox.checked
+            from: 2
+            to: 60
+            textFromValue: (value, locale) => i18np("%1 minute", "%1 minutes", value)
+            valueFromText: (text, locale) => parseInt(text) || 5
         }
     }
 }

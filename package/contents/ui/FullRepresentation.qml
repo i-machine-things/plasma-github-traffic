@@ -13,6 +13,9 @@ ColumnLayout {
     // Saved data exists once at least one online fetch has succeeded.
     readonly property bool hasData: t !== null && t.lastFetch !== ""
     readonly property bool showingRepos: root.metric < 2
+    readonly property bool showingStatus: root.metric === 3
+    // A status change waiting for the user's confirmation, or null.
+    property var pending: null
     readonly property string key: root.metric === 1 ? "clones" : "views"
     readonly property string uniqueKey: root.metric === 1 ? "cloneUniques" : "viewUniques"
 
@@ -40,6 +43,35 @@ ColumnLayout {
             return "";
         }
         return i18np("Previous day: %2", "Previous %1 days: %2", t.days, Fmt.compact(previous));
+    }
+
+    // Every selected repository, traffic or not, for the Repos tab.
+    readonly property var statusRows: hasData ? t.repos.slice().sort((a, b) => a.label.localeCompare(b.label)) : []
+
+    function statusText(repo) {
+        const parts = [repo.private ? i18n("Private") : i18n("Public")];
+        if (repo.archived) {
+            parts.push(i18n("Archived"));
+        }
+        return parts.join(" · ");
+    }
+
+    function ask(repo, option, value) {
+        root.changeError = "";
+        const n = repo.label;
+        if (option === "--set-visibility") {
+            pending = value === "public"
+                ? { repo: repo.fullName, option: option, value: value, confirm: i18n("Make public"),
+                    text: i18n("Make %1 public? Anyone will be able to see its code, history and issues.", n) }
+                : { repo: repo.fullName, option: option, value: value, confirm: i18n("Make private"),
+                    text: i18n("Make %1 private? It loses its stars and watchers, and public forks are split off.", n) };
+        } else {
+            pending = value === "true"
+                ? { repo: repo.fullName, option: option, value: value, confirm: i18n("Archive"),
+                    text: i18n("Archive %1? It becomes read-only: no pushes, issues or pull requests until it is unarchived.", n) }
+                : { repo: repo.fullName, option: option, value: value, confirm: i18n("Unarchive"),
+                    text: i18n("Unarchive %1? It becomes writable again.", n) };
+        }
     }
 
     readonly property var repoRows: {
@@ -116,6 +148,7 @@ ColumnLayout {
             PC3.TabButton { text: i18n("Views") }
             PC3.TabButton { text: i18n("Clones") }
             PC3.TabButton { text: i18n("Referrers") }
+            PC3.TabButton { text: i18n("Repos") }
         }
 
         Item {
@@ -166,7 +199,8 @@ ColumnLayout {
 
     // ---- Column headers ------------------------------------------------------
     RowLayout {
-        visible: full.hasData && (full.showingRepos ? full.repoRows.length > 0 : full.t.referrers.length > 0)
+        visible: full.hasData && !full.showingStatus
+                 && (full.showingRepos ? full.repoRows.length > 0 : full.t.referrers.length > 0)
         Layout.fillWidth: true
         Layout.leftMargin: Kirigami.Units.smallSpacing * 2
         Layout.rightMargin: Kirigami.Units.smallSpacing * 2 + repoScroll.effectiveScrollBarWidth
@@ -201,6 +235,34 @@ ColumnLayout {
         }
     }
 
+    RowLayout {
+        visible: full.hasData && full.showingStatus && full.statusRows.length > 0
+        Layout.fillWidth: true
+        Layout.leftMargin: Kirigami.Units.smallSpacing * 2
+        Layout.rightMargin: Kirigami.Units.smallSpacing * 2 + repoScroll.effectiveScrollBarWidth
+        Layout.topMargin: Kirigami.Units.smallSpacing
+        spacing: Kirigami.Units.smallSpacing
+        opacity: 0.7
+
+        PC3.Label {
+            text: i18n("Repository")
+            font: Kirigami.Theme.smallFont
+            Layout.fillWidth: true
+        }
+        PC3.Label {
+            text: i18n("Status")
+            font: Kirigami.Theme.smallFont
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+        }
+        PC3.Label {
+            text: i18n("Stars")
+            font: Kirigami.Theme.smallFont
+            horizontalAlignment: Text.AlignRight
+            Layout.preferredWidth: Kirigami.Units.gridUnit * 2.5
+        }
+        Item { Layout.preferredWidth: Kirigami.Units.iconSizes.medium }
+    }
+
     // ---- Lists -----------------------------------------------------------------
     PC3.ScrollView {
         id: repoScroll
@@ -211,14 +273,16 @@ ColumnLayout {
         ListView {
             id: list
             clip: true
-            model: full.showingRepos ? full.repoRows : (full.hasData ? full.t.referrers : [])
+            model: full.showingRepos ? full.repoRows
+                 : full.showingStatus ? full.statusRows
+                 : (full.hasData ? full.t.referrers : [])
             currentIndex: -1
             // ListView selects row 0 whenever the model changes; only hover should.
             onCountChanged: currentIndex = -1
             highlight: PlasmaExtras.Highlight {}
             highlightMoveDuration: 0
             highlightResizeDuration: 0
-            delegate: full.showingRepos ? repoDelegate : referrerDelegate
+            delegate: full.showingRepos ? repoDelegate : full.showingStatus ? statusDelegate : referrerDelegate
 
             HoverHandler {
                 onHoveredChanged: if (!hovered) list.currentIndex = -1
@@ -231,6 +295,7 @@ ColumnLayout {
                 iconName: "office-chart-bar"
                 text: full.showingRepos
                     ? (root.metric === 1 ? i18n("No clones in this period") : i18n("No views in this period"))
+                    : full.showingStatus ? i18n("No repositories")
                     : i18n("No referrers in the last 14 days")
             }
         }
@@ -300,6 +365,98 @@ ColumnLayout {
     }
 
     Component {
+        id: statusDelegate
+
+        MouseArea {
+            id: statusItem
+            required property var modelData
+            required property int index
+            readonly property var repo: modelData
+
+            width: ListView.view.width
+            height: statusRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+            hoverEnabled: true
+            acceptedButtons: Qt.RightButton
+            onEntered: ListView.view.currentIndex = index
+            onClicked: menu.popup()
+
+            RowLayout {
+                id: statusRow
+                anchors.fill: parent
+                anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+                anchors.rightMargin: Kirigami.Units.smallSpacing * 2
+                spacing: Kirigami.Units.smallSpacing
+
+                PC3.Label {
+                    text: statusItem.repo.label ?? ""
+                    elide: Text.ElideRight
+                    opacity: statusItem.repo.archived === true ? 0.7 : 1
+                    Layout.fillWidth: true
+                }
+                PC3.Label {
+                    text: full.statusText(statusItem.repo)
+                    font: Kirigami.Theme.smallFont
+                    elide: Text.ElideRight
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+                }
+                PC3.Label {
+                    text: Fmt.compact(statusItem.repo.stars ?? 0)
+                    horizontalAlignment: Text.AlignRight
+                    font.features: { "tnum": 1 }
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 2.5
+                }
+                Item {
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.medium
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.medium
+
+                    PC3.ToolButton {
+                        anchors.fill: parent
+                        visible: root.changingRepo !== statusItem.repo.fullName
+                        icon.name: "overflow-menu"
+                        display: PC3.AbstractButton.IconOnly
+                        text: i18n("Actions for %1", statusItem.repo.label)
+                        onClicked: menu.popup(this, 0, height)
+                    }
+                    PC3.BusyIndicator {
+                        anchors.fill: parent
+                        visible: root.changingRepo === statusItem.repo.fullName
+                        running: visible
+                    }
+                }
+            }
+
+            PC3.Menu {
+                id: menu
+
+                PC3.MenuItem {
+                    // An archived repository is read-only: unarchive it first.
+                    enabled: statusItem.repo.admin === true && statusItem.repo.archived !== true && root.changingRepo === ""
+                    icon.name: statusItem.repo.private ? "object-unlocked" : "object-locked"
+                    text: statusItem.repo.private ? i18n("Make public…") : i18n("Make private…")
+                    onTriggered: full.ask(statusItem.repo, "--set-visibility", statusItem.repo.private ? "public" : "private")
+                }
+                PC3.MenuItem {
+                    enabled: statusItem.repo.admin === true && root.changingRepo === ""
+                    icon.name: "archive-insert"
+                    text: statusItem.repo.archived ? i18n("Unarchive…") : i18n("Archive…")
+                    onTriggered: full.ask(statusItem.repo, "--set-archived", statusItem.repo.archived ? "false" : "true")
+                }
+                PC3.MenuSeparator {}
+                PC3.MenuItem {
+                    icon.name: "internet-services"
+                    text: i18n("Open on GitHub")
+                    onTriggered: Qt.openUrlExternally(statusItem.repo.url)
+                }
+                PC3.MenuItem {
+                    icon.name: "configure"
+                    text: i18n("Open settings on GitHub")
+                    onTriggered: Qt.openUrlExternally(statusItem.repo.url + "/settings")
+                }
+            }
+        }
+    }
+
+    Component {
         id: referrerDelegate
 
         MouseArea {
@@ -352,9 +509,32 @@ ColumnLayout {
         }
     }
 
+    // ---- Confirm a status change ------------------------------------------------
+    Kirigami.InlineMessage {
+        visible: full.pending !== null
+        Layout.fillWidth: true
+        Layout.margins: Kirigami.Units.smallSpacing
+        type: full.pending && full.pending.option === "--set-visibility" ? Kirigami.MessageType.Warning : Kirigami.MessageType.Information
+        text: full.pending ? full.pending.text : ""
+        actions: [
+            Kirigami.Action {
+                text: full.pending ? full.pending.confirm : ""
+                onTriggered: {
+                    const p = full.pending;
+                    full.pending = null;
+                    root.changeRepo(p.repo, p.option, p.value);
+                }
+            },
+            Kirigami.Action {
+                text: i18n("Cancel")
+                onTriggered: full.pending = null
+            }
+        ]
+    }
+
     // ---- Problems only -------------------------------------------------------
     RowLayout {
-        visible: full.hasData && (root.errorText !== "" || root.warnings.length > 0)
+        visible: full.hasData && (root.changeError !== "" || root.errorText !== "" || root.warnings.length > 0)
         Layout.fillWidth: true
         Layout.margins: Kirigami.Units.smallSpacing
         spacing: Kirigami.Units.smallSpacing
@@ -368,7 +548,9 @@ ColumnLayout {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             font: Kirigami.Theme.smallFont
-            text: root.errorText !== ""
+            text: root.changeError !== ""
+                ? i18n("Could not change the repository: %1", root.changeError)
+                : root.errorText !== ""
                 ? i18n("%1. Showing saved data.", root.errorText)
                 : i18np("Could not read 1 repository.", "Could not read %1 repositories.", root.warnings.length)
 

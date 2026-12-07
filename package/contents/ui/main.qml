@@ -4,6 +4,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.kirigami as Kirigami
+import org.kde.notification
 import "format.js" as Fmt
 
 PlasmoidItem {
@@ -35,8 +36,11 @@ PlasmoidItem {
         Kirigami.Theme.highlightColor, Kirigami.Theme.textColor, 0.25)
     // A fetch asked for by a settings change; starts once nothing else runs.
     property bool fetchAfterSummary: false
-    // Running helper commands: command -> {online, settings, seq}.
+    // Running helper commands: command -> {online, settings, seq} or {action}.
     property var jobs: ({})
+    // A repository status change in progress ("owner/repo"), and its last error.
+    property string changingRepo: ""
+    property string changeError: ""
 
     readonly property string helper: decodeURIComponent(
         Qt.resolvedUrl("../code/github_traffic.py").toString().replace(/^file:\/\//, ""))
@@ -66,6 +70,57 @@ PlasmoidItem {
         return c;
     }
 
+    // Make a repository public/private or (un)archive it. The popup asks first.
+    function changeRepo(fullName, option, value) {
+        if (changingRepo !== "") {
+            return;
+        }
+        changingRepo = fullName;
+        changeError = "";
+        const c = "python3 " + quote(helper) + " " + option + " " + quote(fullName) + " " + value;
+        jobs[c] = { action: true };
+        runner.connectSource(c);
+    }
+
+    function announce(items) {
+        if (!Plasmoid.configuration.notifyNew || !items || items.length === 0) {
+            return;
+        }
+        // A burst becomes one summary, not a stack of popups.
+        if (items.length > 3) {
+            alert.createObject(root, {
+                title: i18np("%1 new issue or pull request", "%1 new issues and pull requests", items.length),
+                text: items.slice(0, 5).map(i => i.name + " #" + i.number + ": " + i.title).join("\n"),
+                url: "https://github.com/notifications",
+            }).sendEvent();
+            return;
+        }
+        for (const i of items) {
+            alert.createObject(root, {
+                title: (i.kind === "pr" ? i18n("New pull request in %1", i.name)
+                                        : i18n("New issue in %1", i.name)),
+                text: i18n("#%1 %2 (by %3)", i.number, i.title, i.author),
+                url: i.url,
+            }).sendEvent();
+        }
+    }
+
+    Component {
+        id: alert
+        Notification {
+            property string url
+            componentName: "plasma_workspace"
+            eventId: "notification"
+            iconName: "office-chart-bar"
+            autoDelete: false
+            defaultAction: NotificationAction {
+                label: i18n("Open")
+                onActivated: Qt.openUrlExternally(url)
+            }
+            onClosed: destroy()
+        }
+    }
+
     function refresh() {
         if (busy) {
             return;
@@ -88,6 +143,18 @@ PlasmoidItem {
             disconnectSource(source);
             const job = root.jobs[source] || { online: false, settings: "", seq: -1 };
             delete root.jobs[source];
+            if (job.action) {
+                root.changingRepo = "";
+                try {
+                    const result = JSON.parse(data["stdout"]);
+                    root.changeError = result.ok ? "" : result.error;
+                } catch (e) {
+                    const lines = (data["stderr"] || "").trim().split("\n");
+                    root.changeError = lines[lines.length - 1] || i18n("Could not change the repository");
+                }
+                root.summarize(false);  // the helper saved the new state
+                return;
+            }
             const current = job.settings === root.currentKey;
             // Replies can arrive out of order: an older request's reply must
             // not replace what a newer one already showed.
@@ -112,6 +179,9 @@ PlasmoidItem {
                     if (job.online || parsed.error) {
                         root.errorText = parsed.error;
                         root.warnings = parsed.warnings;
+                    }
+                    if (job.online) {
+                        root.announce(parsed.newItems);
                     }
                 } catch (e) {
                     const lines = (data["stderr"] || "").trim().split("\n");

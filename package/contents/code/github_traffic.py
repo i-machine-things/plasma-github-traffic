@@ -90,18 +90,24 @@ class Client:
         return conn
 
     def get(self, path):
+        return self.request("GET", path)
+
+    def request(self, method, path, body=None):
         if path.startswith("http"):
             parts = urllib.parse.urlsplit(path)
             path = parts.path + ("?" + parts.query if parts.query else "")
-        for attempt in range(2):
+        payload = json.dumps(body).encode() if body is not None else None
+        headers = dict(self.headers, **({"Content-Type": "application/json"} if payload else {}))
+        # Only reads are retried; a change is sent once.
+        for attempt in range(2 if method == "GET" else 1):
             conn = self._connection(fresh=attempt > 0)
             try:
-                conn.request("GET", path, headers=self.headers)
+                conn.request(method, path, body=payload, headers=headers)
                 resp = conn.getresponse()
                 body = resp.read()
                 break
             except (http.client.HTTPException, ConnectionError) as e:
-                if attempt:
+                if attempt or method != "GET":
                     raise GitHubError("Network error: %s" % e)
             except OSError as e:
                 conn.close()
@@ -146,7 +152,8 @@ def valid_record(r):
             if not (isinstance(v, list) and len(v) == 2 and all(isinstance(n, int) for n in v)):
                 return False
     return (all(isinstance(n, int) for n in r.get("stars", {}).values())
-            and isinstance(r.get("referrersFetched", ""), str))
+            and isinstance(r.get("referrersFetched", ""), str)
+            and isinstance(r.get("lastIssue", ""), str))
 
 
 class History:
@@ -252,7 +259,45 @@ def valid_referrers(records):
     return records
 
 
-def fetch(history, args, warnings):
+def valid_issues(records):
+    """GitHub's issue list (pull requests included), or None if malformed."""
+    if not isinstance(records, list):
+        return None
+    for r in records:
+        if not (isinstance(r, dict) and isinstance(r.get("created_at"), str)
+                and isinstance(r.get("number"), int) and isinstance(r.get("title"), str)
+                and isinstance(r.get("html_url"), str) and isinstance(r.get("user"), dict)):
+            return None
+    return records
+
+
+def new_issues(h, records, login, full):
+    """Issues and pull requests opened since the last check, by someone else.
+
+    The first check of a repository only records where it stands, so turning
+    the widget on does not announce everything already there.
+    """
+    last = h.get("lastIssue")
+    newest = max((r["created_at"] for r in records), default=last or "")
+    if last is None:
+        h["lastIssue"] = newest or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return []
+    h["lastIssue"] = max(last, newest)
+    fresh = [r for r in records
+             if r["created_at"] > last and (r["user"].get("login") or "").lower() != login.lower()]
+    return [{
+        "repo": full,
+        "name": full.split("/")[-1],
+        "number": r["number"],
+        "title": r["title"],
+        "url": r["html_url"],
+        "author": r["user"].get("login") or "",
+        "kind": "pr" if "pull_request" in r else "issue",
+        "created": r["created_at"],
+    } for r in sorted(fresh, key=lambda r: r["created_at"])]
+
+
+def fetch(history, args, warnings, alerts):
     client = Client(get_token())
     user, _ = client.get("/user")
     login = user["login"]
@@ -289,6 +334,7 @@ def fetch(history, args, warnings):
             "url": r["html_url"],
             "created": created,
             "canPush": bool(perms.get("push") or perms.get("admin")),
+            "admin": bool(perms.get("admin")),
         }
         h["meta"] = meta
         h["stars"][today] = r.get("stargazers_count", 0)
@@ -297,6 +343,7 @@ def fetch(history, args, warnings):
     # Repositories that left this list (deleted, or access lost) drop out of
     # the summary, though their history stays saved.
     history.data["inventory"] = sorted(r["full_name"] for r in repos)
+    archived = {r["full_name"] for r in repos if r.get("archived")}
 
     def fetch_one(full):
         out = {"full": full}
@@ -306,6 +353,13 @@ def fetch(history, args, warnings):
         except (GitHubError, ValueError) as e:  # ValueError: a reply that is not JSON
             out["error"] = str(e)
             return out
+        if full not in archived:  # archived: read-only, nothing new
+            try:
+                out["issues"], _ = client.get(
+                    "/repos/%s/issues?state=all&sort=created&direction=desc&per_page=30" % full)
+            except (GitHubError, ValueError) as e:
+                if not str(e).startswith("HTTP 410"):  # 410: issues turned off
+                    out["issuesError"] = str(e)
         if out["views"].get("count", 0) > 0:
             try:
                 out["referrers"], _ = client.get("/repos/%s/traffic/popular/referrers" % full)
@@ -349,6 +403,13 @@ def fetch(history, args, warnings):
             "views": res["views"].get("uniques", 0),
             "clones": res["clones"].get("uniques", 0),
         }
+        if "issuesError" in res:
+            warnings.append("%s issues: %s" % (full, res["issuesError"]))
+        elif "issues" in res:
+            if valid_issues(res["issues"]) is None:
+                warnings.append("%s issues: unexpected reply from GitHub" % full)
+            else:
+                alerts.extend(new_issues(h, res["issues"], login, full))
         if "referrerError" in res:
             warnings.append("%s referrers: %s" % (full, res["referrerError"]))
         elif valid_referrers(res.get("referrers")) is None:
@@ -376,7 +437,7 @@ def date_range(end_iso, days):
     return [(end - dt.timedelta(days=days - 1 - i)).isoformat() for i in range(days)]
 
 
-def summarize(history, args, error, warnings):
+def summarize(history, args, error, warnings, alerts=()):
     data = history.data
     login = data.get("login", "")
     days = max(1, args.days)
@@ -467,6 +528,8 @@ def summarize(history, args, error, warnings):
             "owner": meta.get("owner", ""),
             "url": meta.get("url", "https://github.com/" + full),
             "private": meta.get("private", False),
+            "archived": meta.get("archived", False),
+            "admin": meta.get("admin", False),
             "fork": meta.get("fork", False),
             "views": sum(v), "viewUniques": view_uniques,
             "clones": sum(c), "cloneUniques": clone_uniques,
@@ -530,7 +593,24 @@ def summarize(history, args, error, warnings):
         "repos": repos_out,
         "referrers": sorted(referrers.values(), key=lambda r: (-r["views"], r["referrer"])),
         "referrerWindowDays": API_WINDOW_DAYS,
+        "newItems": list(alerts),
     }
+
+
+def change_repo(history, full, field, value):
+    """Make a repository public/private or (un)archive it, then save its new state."""
+    h = history.data["repos"].get(full)
+    if not h or not h.get("meta"):
+        raise GitHubError("%s is not a repository this widget knows" % full)
+    if not h["meta"].get("admin"):
+        raise GitHubError("You need admin rights on %s" % full)
+    client = Client(get_token())
+    repo, _ = client.request("PATCH", "/repos/%s" % full, {field: value})
+    h["meta"]["private"] = bool(repo.get("private"))
+    h["meta"]["archived"] = bool(repo.get("archived"))
+    history.save()
+    return {"ok": True, "error": "", "repo": full,
+            "private": h["meta"]["private"], "archived": h["meta"]["archived"]}
 
 
 def main():
@@ -539,6 +619,8 @@ def main():
     ap.add_argument("--repos", default="", help="comma-separated owner/repo or owner/* patterns")
     ap.add_argument("--forks", action="store_true", help="include forks matched by wildcards")
     ap.add_argument("--offline", action="store_true", help="summarize saved history only")
+    ap.add_argument("--set-visibility", nargs=2, metavar=("OWNER/REPO", "public|private"))
+    ap.add_argument("--set-archived", nargs=2, metavar=("OWNER/REPO", "true|false"))
     args = ap.parse_args()
     args.patterns = parse_patterns(args.repos)
 
@@ -550,16 +632,36 @@ def main():
                   sys.stdout, separators=(",", ":"))
         sys.stdout.write("\n")
         return
+    if args.set_visibility or args.set_archived:
+        try:
+            if args.set_visibility:
+                full, value = args.set_visibility
+                if value not in ("public", "private"):
+                    raise GitHubError("Visibility must be public or private")
+                out = change_repo(history, full, "private", value == "private")
+            else:
+                full, value = args.set_archived
+                if value not in ("true", "false"):
+                    raise GitHubError("Archived must be true or false")
+                out = change_repo(history, full, "archived", value == "true")
+        except (GitHubError, ValueError) as e:
+            out = {"ok": False, "error": str(e)}
+        finally:
+            history.close()
+        json.dump(out, sys.stdout, separators=(",", ":"))
+        sys.stdout.write("\n")
+        return
+    alerts = []
     try:
         if not args.offline:
             try:
-                fetch(history, args, warnings)
+                fetch(history, args, warnings, alerts)
                 history.save()
             except GitHubError as e:
                 error = str(e)
             except Exception as e:  # never leave the widget without output
                 error = "%s: %s" % (type(e).__name__, e)
-        summary = summarize(history, args, error, warnings)
+        summary = summarize(history, args, error, warnings, alerts)
     finally:
         history.close()
     json.dump(summary, sys.stdout, separators=(",", ":"))

@@ -271,6 +271,27 @@ def valid_issues(records):
     return records
 
 
+def read_issues(client, full, last, max_pages=10):
+    """Issues and pull requests, newest first, back to the last one already seen.
+
+    A first check (last is None) only needs the newest page to set the mark.
+    """
+    url = "/repos/%s/issues?state=all&sort=created&direction=desc&per_page=50" % full
+    items = []
+    for _ in range(max_pages):
+        page, link = client.get(url)
+        if valid_issues(page) is None:
+            return page  # reported as malformed by the caller
+        items.extend(page)
+        if last is None or not page or min(r["created_at"] for r in page) <= last:
+            break
+        url = next((part[part.find("<") + 1:part.find(">")]
+                    for part in link.split(",") if 'rel="next"' in part), None)
+        if not url:
+            break
+    return items
+
+
 def new_issues(h, records, login, full):
     """Issues and pull requests opened since the last check, by someone else.
 
@@ -344,6 +365,7 @@ def fetch(history, args, warnings, alerts):
     # the summary, though their history stays saved.
     history.data["inventory"] = sorted(r["full_name"] for r in repos)
     archived = {r["full_name"] for r in repos if r.get("archived")}
+    last_issue = {full: history.repo(full).get("lastIssue") for full in selected}
 
     def fetch_one(full):
         out = {"full": full}
@@ -355,8 +377,7 @@ def fetch(history, args, warnings, alerts):
             return out
         if full not in archived:  # archived: read-only, nothing new
             try:
-                out["issues"], _ = client.get(
-                    "/repos/%s/issues?state=all&sort=created&direction=desc&per_page=30" % full)
+                out["issues"] = read_issues(client, full, last_issue.get(full))
             except (GitHubError, ValueError) as e:
                 if not str(e).startswith("HTTP 410"):  # 410: issues turned off
                     out["issuesError"] = str(e)

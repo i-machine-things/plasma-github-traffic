@@ -161,6 +161,12 @@ PlasmoidItem {
             const newest = !(root.summaryKey === job.settings && job.seq < root.summarySeq);
             if (job.online) {
                 root.busy = false;
+                // The helper has already marked these items as seen, so they are
+                // announced whatever the settings are now.
+                try {
+                    root.announce(JSON.parse(data["stdout"]).newItems);
+                } catch (e) {
+                }
             }
             // An online reply for the current settings always reports how the
             // fetch went; only the newest reply may replace the summary.
@@ -180,9 +186,7 @@ PlasmoidItem {
                         root.errorText = parsed.error;
                         root.warnings = parsed.warnings;
                     }
-                    if (job.online) {
-                        root.announce(parsed.newItems);
-                    }
+
                 } catch (e) {
                     const lines = (data["stderr"] || "").trim().split("\n");
                     root.errorText = lines[lines.length - 1] || i18n("Could not read traffic data");

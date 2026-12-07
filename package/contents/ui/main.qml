@@ -34,8 +34,8 @@ PlasmoidItem {
         seenBefore = Plasmoid.configuration.alertsSeen;
         Plasmoid.configuration.alertsSeen = alerts.reduce((m, a) => (a.found || "") > m ? a.found : m, "");
     }
-    onExpandedChanged: {
-        if (!expanded) {
+    onExpandedChanged: () => {
+        if (!root.expanded) {
             seenBefore = Plasmoid.configuration.alertsSeen;
         }
         markAlertsSeen();

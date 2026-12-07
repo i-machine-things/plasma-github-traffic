@@ -164,8 +164,35 @@ ColumnLayout {
             PC3.TabButton { text: i18n("Referrers") }
             PC3.TabButton { text: i18n("Repos") }
             PC3.TabButton {
-                text: root.unseen > 0 ? i18n("Activity (%1)", root.unseen) : i18n("Activity")
-                font.bold: root.unseen > 0
+                id: activityTab
+                text: i18n("Activity")
+
+                TextMetrics {
+                    id: activityText
+                    font: activityTab.font
+                    text: activityTab.text
+                }
+                // Pending alerts: a red "!" just after the label.
+                Rectangle {
+                    visible: root.unseen > 0
+                    width: Math.round(activityText.height * 0.95)
+                    height: width
+                    radius: width / 2
+                    color: Kirigami.Theme.negativeTextColor
+                    x: Math.round((activityTab.width + activityText.advanceWidth) / 2 + Kirigami.Units.smallSpacing)
+                    anchors.verticalCenter: parent.verticalCenter
+
+                    PC3.Label {
+                        anchors.centerIn: parent
+                        text: "!"
+                        color: "white"
+                        font.bold: true
+                        font.pixelSize: parent.height * 0.8
+                    }
+                }
+                PC3.ToolTip.text: i18np("1 new issue or pull request", "%1 new issues and pull requests", root.unseen)
+                PC3.ToolTip.visible: hovered && root.unseen > 0
+                PC3.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
         }
 

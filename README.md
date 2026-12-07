@@ -82,7 +82,7 @@ not checked.
 
 The **Activity** tab lists everything announced in the last 30 days, newest
 first; click one to open it. Until you open that tab, the widget's icon shows a
-badge with the number not seen yet, and the tab shows it too.
+badge with the number not seen yet, and the tab has a red "!".
 
 In a panel it shows the period's view count; click it for the full view. Middle-click refreshes.
 

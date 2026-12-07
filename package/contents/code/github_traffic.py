@@ -92,12 +92,19 @@ class Client:
     def get(self, path):
         return self.request("GET", path)
 
-    def request(self, method, path, body=None):
+    def get_if_changed(self, path, etag):
+        """GET with If-None-Match: (None, "", etag) when unchanged. GitHub does
+        not count such 304 replies against the rate limit."""
+        return self.request("GET", path, etag=etag, want_etag=True)
+
+    def request(self, method, path, body=None, etag=None, want_etag=False):
         if path.startswith("http"):
             parts = urllib.parse.urlsplit(path)
             path = parts.path + ("?" + parts.query if parts.query else "")
         payload = json.dumps(body).encode() if body is not None else None
         headers = dict(self.headers, **({"Content-Type": "application/json"} if payload else {}))
+        if etag:
+            headers["If-None-Match"] = etag
         # Only reads are retried; a change is sent once.
         for attempt in range(2 if method == "GET" else 1):
             conn = self._connection(fresh=attempt > 0)
@@ -118,6 +125,10 @@ class Client:
             except ValueError:
                 msg = ""
             raise GitHubError(("HTTP %d %s" % (resp.status, msg)).strip())
+        if want_etag:
+            if resp.status == 304:
+                return None, "", etag
+            return json.loads(body), resp.getheader("Link", ""), resp.getheader("ETag", "")
         return json.loads(body), resp.getheader("Link", "")
 
     def get_all(self, path):
@@ -153,7 +164,8 @@ def valid_record(r):
                 return False
     return (all(isinstance(n, int) for n in r.get("stars", {}).values())
             and isinstance(r.get("referrersFetched", ""), str)
-            and isinstance(r.get("lastIssue", ""), str))
+            and isinstance(r.get("lastIssue", ""), str)
+            and isinstance(r.get("issuesEtag", ""), str))
 
 
 class History:
@@ -271,17 +283,22 @@ def valid_issues(records):
     return records
 
 
-def read_issues(client, full, last, max_pages=10):
-    """Issues and pull requests, newest first, back to the last one already seen.
+def read_issues(client, full, last, etag=None, max_pages=10):
+    """(items, etag): issues and pull requests, newest first, back to the last
+    one already seen. items is None when the newest page has not changed.
 
     A first check (last is None) only needs the newest page to set the mark.
     """
     url = "/repos/%s/issues?state=all&sort=created&direction=desc&per_page=50" % full
+    page, link, new_etag = client.get_if_changed(url, etag if last is not None else None)
+    if page is None:
+        return None, etag
     items = []
-    for _ in range(max_pages):
-        page, link = client.get(url)
+    for n in range(max_pages):
+        if n:
+            page, link = client.get(url)
         if valid_issues(page) is None:
-            return page  # reported as malformed by the caller
+            return page, ""  # reported as malformed by the caller
         items.extend(page)
         if last is None or not page or min(r["created_at"] for r in page) <= last:
             break
@@ -289,7 +306,19 @@ def read_issues(client, full, last, max_pages=10):
                     for part in link.split(",") if 'rel="next"' in part), None)
         if not url:
             break
-    return items
+    return items, new_etag
+
+
+def merge_issues(h, res, login, full, warnings, alerts):
+    """Fold one repository's issue check into its history; collect alerts."""
+    if "issuesError" in res:
+        warnings.append("%s issues: %s" % (full, res["issuesError"]))
+    elif res.get("issues") is not None:
+        if valid_issues(res["issues"]) is None:
+            warnings.append("%s issues: unexpected reply from GitHub" % full)
+        else:
+            alerts.extend(new_issues(h, res["issues"], login, full))
+            h["issuesEtag"] = res.get("issuesEtag") or ""
 
 
 def new_issues(h, records, login, full):
@@ -366,6 +395,7 @@ def fetch(history, args, warnings, alerts):
     history.data["inventory"] = sorted(r["full_name"] for r in repos)
     archived = {r["full_name"] for r in repos if r.get("archived")}
     last_issue = {full: history.repo(full).get("lastIssue") for full in selected}
+    etags = {full: history.repo(full).get("issuesEtag") for full in selected}
 
     def fetch_one(full):
         out = {"full": full}
@@ -377,7 +407,8 @@ def fetch(history, args, warnings, alerts):
             return out
         if full not in archived:  # archived: read-only, nothing new
             try:
-                out["issues"] = read_issues(client, full, last_issue.get(full))
+                out["issues"], out["issuesEtag"] = read_issues(
+                    client, full, last_issue.get(full), etags.get(full))
             except (GitHubError, ValueError) as e:
                 if not str(e).startswith("HTTP 410"):  # 410: issues turned off
                     out["issuesError"] = str(e)
@@ -424,13 +455,7 @@ def fetch(history, args, warnings, alerts):
             "views": res["views"].get("uniques", 0),
             "clones": res["clones"].get("uniques", 0),
         }
-        if "issuesError" in res:
-            warnings.append("%s issues: %s" % (full, res["issuesError"]))
-        elif "issues" in res:
-            if valid_issues(res["issues"]) is None:
-                warnings.append("%s issues: unexpected reply from GitHub" % full)
-            else:
-                alerts.extend(new_issues(h, res["issues"], login, full))
+        merge_issues(h, res, login, full, warnings, alerts)
         if "referrerError" in res:
             warnings.append("%s referrers: %s" % (full, res["referrerError"]))
         elif valid_referrers(res.get("referrers")) is None:
@@ -618,6 +643,38 @@ def summarize(history, args, error, warnings, alerts=()):
     }
 
 
+def check_alerts(history, args):
+    """Only the issue check, for the frequent alert timer: no traffic, no
+    repository listing. Uses the repositories the last full refresh found."""
+    data = history.data
+    login, inventory = data.get("login", ""), data.get("inventory")
+    if not login or inventory is None:
+        return [], []  # no full refresh yet: it sets the marks
+    followed = [full for full, h in sorted(data["repos"].items())
+                if h.get("meta") and full in inventory and not h["meta"].get("archived")
+                and is_selected(h["meta"], login, args.patterns, args.forks)]
+    client = Client(get_token())
+
+    def check(full):
+        h = data["repos"][full]
+        out = {}
+        try:
+            out["issues"], out["issuesEtag"] = read_issues(
+                client, full, h.get("lastIssue"), h.get("issuesEtag"))
+        except (GitHubError, ValueError) as e:
+            if not str(e).startswith("HTTP 410"):
+                out["issuesError"] = str(e)
+        return full, out
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(check, followed))
+    warnings, alerts = [], []
+    for full, res in results:
+        merge_issues(data["repos"][full], res, login, full, warnings, alerts)
+    history.save()
+    return alerts, warnings
+
+
 def change_repo(history, full, field, value):
     """Make a repository public/private or (un)archive it, then save its new state."""
     h = history.data["repos"].get(full)
@@ -640,6 +697,8 @@ def main():
     ap.add_argument("--repos", default="", help="comma-separated owner/repo or owner/* patterns")
     ap.add_argument("--forks", action="store_true", help="include forks matched by wildcards")
     ap.add_argument("--offline", action="store_true", help="summarize saved history only")
+    ap.add_argument("--alerts-only", action="store_true",
+                    help="only check for new issues and pull requests")
     ap.add_argument("--set-visibility", nargs=2, metavar=("OWNER/REPO", "public|private"))
     ap.add_argument("--set-archived", nargs=2, metavar=("OWNER/REPO", "true|false"))
     args = ap.parse_args()
@@ -667,6 +726,17 @@ def main():
                 out = change_repo(history, full, "archived", value == "true")
         except (GitHubError, ValueError) as e:
             out = {"ok": False, "error": str(e)}
+        finally:
+            history.close()
+        json.dump(out, sys.stdout, separators=(",", ":"))
+        sys.stdout.write("\n")
+        return
+    if args.alerts_only:
+        try:
+            alerts, warns = check_alerts(history, args)
+            out = {"ok": True, "error": "", "warnings": warns, "newItems": alerts}
+        except (GitHubError, ValueError) as e:
+            out = {"ok": False, "error": str(e), "warnings": [], "newItems": []}
         finally:
             history.close()
         json.dump(out, sys.stdout, separators=(",", ":"))

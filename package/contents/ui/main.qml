@@ -26,6 +26,8 @@ PlasmoidItem {
         warnings = [];
     }
     property bool busy: false
+    property double busySince: 0
+    property bool checkingAlerts: false
     property string errorText: ""
     property var warnings: []
     // 0 = views, 1 = clones, 2 = referrers; kept here so the popup remembers it.
@@ -68,6 +70,17 @@ PlasmoidItem {
             c += " --offline";
         }
         return c;
+    }
+
+    // Only the issue check, between full refreshes (which also do it).
+    function checkAlerts() {
+        if (busy || checkingAlerts || !Plasmoid.configuration.notifyNew) {
+            return;
+        }
+        checkingAlerts = true;
+        const c = command(false) + " --alerts-only";
+        jobs[c] = { alerts: true };
+        runner.connectSource(c);
     }
 
     // Make a repository public/private or (un)archive it. The popup asks first.
@@ -122,10 +135,12 @@ PlasmoidItem {
     }
 
     function refresh() {
-        if (busy) {
+        // A helper that never answered must not block refreshes for good.
+        if (busy && Date.now() - busySince < 10 * 60000) {
             return;
         }
         busy = true;
+        busySince = Date.now();
         fetchAfterSummary = false;
         run(true);
     }
@@ -143,6 +158,14 @@ PlasmoidItem {
             disconnectSource(source);
             const job = root.jobs[source] || { online: false, settings: "", seq: -1 };
             delete root.jobs[source];
+            if (job.alerts) {
+                root.checkingAlerts = false;
+                try {
+                    root.announce(JSON.parse(data["stdout"]).newItems);
+                } catch (e) {
+                }
+                return;
+            }
             if (job.action) {
                 root.changingRepo = "";
                 try {
@@ -208,6 +231,13 @@ PlasmoidItem {
         running: true
         repeat: true
         onTriggered: root.refresh()
+    }
+
+    Timer {
+        interval: Math.max(2, Plasmoid.configuration.alertMinutes) * 60000
+        running: Plasmoid.configuration.notifyNew
+        repeat: true
+        onTriggered: root.checkAlerts()
     }
 
     // Settings that change which repos are shown need a fetch; the period only

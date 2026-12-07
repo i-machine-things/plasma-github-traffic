@@ -71,8 +71,10 @@ kpackagetool6 -t Plasma/Applet -r io.github.imachinethings.githubtraffic
 
 ## Notifications
 
-On each refresh the widget checks the repositories it follows for new issues
-and pull requests. Ones opened by someone else show up as Plasma notifications;
+Every 5 minutes (and on each refresh) the widget checks the repositories it
+follows for new issues and pull requests. The check reads only the newest
+issues, and asks GitHub whether they changed since last time; unchanged replies
+do not count against your API rate limit. Ones opened by someone else show up as Plasma notifications;
 click one to open it on GitHub. Your own are not announced, and neither is
 anything that was already there when the widget first checked a repository.
 More than three at once arrive as a single summary. Archived repositories are
@@ -90,6 +92,7 @@ In a panel it shows the period's view count; click it for the full view. Middle-
 | Refresh every | 30 minutes |
 | Hide repositories with no traffic | On (Views and Clones tabs; Repos lists all) |
 | Notifications: new issues and pull requests by others | On |
+| Check for them every | 5 minutes (2–60) |
 
 ## Data
 
@@ -104,6 +107,7 @@ which can also be run on its own:
 ```sh
 python3 package/contents/code/github_traffic.py --days 14 | python3 -m json.tool
 python3 package/contents/code/github_traffic.py --offline   # saved history only
+python3 package/contents/code/github_traffic.py --alerts-only   # new issues and pull requests only
 python3 package/contents/code/github_traffic.py --set-visibility owner/repo private
 python3 package/contents/code/github_traffic.py --set-archived owner/repo true
 ```

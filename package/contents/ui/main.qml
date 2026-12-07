@@ -21,6 +21,28 @@ PlasmoidItem {
     property int nextSeq: 0
     readonly property var traffic: summaryKey === currentKey ? summary : null
     // Problems reported for other settings no longer apply.
+    // Alerts not yet seen in the Activity tab; seenBefore keeps the mark from
+    // before the tab was opened, so the new rows stay highlighted while open.
+    readonly property var alerts: traffic && traffic.alerts ? traffic.alerts : []
+    readonly property int unseen: alerts.filter(a => (a.found || "") > Plasmoid.configuration.alertsSeen).length
+    property string seenBefore: Plasmoid.configuration.alertsSeen
+
+    function markAlertsSeen() {
+        if (!expanded || metric !== 4 || unseen === 0) {
+            return;
+        }
+        seenBefore = Plasmoid.configuration.alertsSeen;
+        Plasmoid.configuration.alertsSeen = alerts.reduce((m, a) => (a.found || "") > m ? a.found : m, "");
+    }
+    onExpandedChanged: {
+        if (!expanded) {
+            seenBefore = Plasmoid.configuration.alertsSeen;
+        }
+        markAlertsSeen();
+    }
+    onMetricChanged: markAlertsSeen()
+    onAlertsChanged: markAlertsSeen()
+
     onCurrentKeyChanged: {
         errorText = "";
         warnings = [];
@@ -30,7 +52,7 @@ PlasmoidItem {
     property bool checkingAlerts: false
     property string errorText: ""
     property var warnings: []
-    // 0 = views, 1 = clones, 2 = referrers; kept here so the popup remembers it.
+    // 0 = views, 1 = clones, 2 = referrers, 3 = repos, 4 = activity; kept here so the popup remembers it.
     property int metric: 0
     // The theme accent nudged toward the text colour, so bars keep at least
     // 3:1 contrast on both light and dark backgrounds.
@@ -161,7 +183,11 @@ PlasmoidItem {
             if (job.alerts) {
                 root.checkingAlerts = false;
                 try {
-                    root.announce(JSON.parse(data["stdout"]).newItems);
+                    const items = JSON.parse(data["stdout"]).newItems;
+                    root.announce(items);
+                    if (items && items.length > 0) {
+                        root.summarize(false);  // show them in the Activity tab
+                    }
                 } catch (e) {
                 }
                 return;
@@ -258,7 +284,7 @@ PlasmoidItem {
     Component.onCompleted: summarize(true)
 
     Plasmoid.icon: "office-chart-bar"
-    Plasmoid.status: errorText ? PlasmaCore.Types.NeedsAttentionStatus : PlasmaCore.Types.ActiveStatus
+    Plasmoid.status: errorText || unseen > 0 ? PlasmaCore.Types.NeedsAttentionStatus : PlasmaCore.Types.ActiveStatus
 
     Plasmoid.contextualActions: [
         PlasmaCore.Action {
@@ -277,7 +303,8 @@ PlasmoidItem {
         if (!traffic) {
             return "";
         }
-        return i18np("%2 views · %3 clones in the last day",
+        const fresh = unseen > 0 ? i18np("1 new issue or pull request", "%1 new issues and pull requests", unseen) + "\n" : "";
+        return fresh + i18np("%2 views · %3 clones in the last day",
                      "%2 views · %3 clones in the last %1 days",
                      traffic.days,
                      Fmt.compact(traffic.totals.views),

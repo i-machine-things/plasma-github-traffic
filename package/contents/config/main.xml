@@ -28,6 +28,10 @@
       <min>2</min>
       <max>60</max>
     </entry>
+    <entry name="alertsSeen" type="String">
+      <label>Time (as the helper writes it) of the newest alert seen in the Activity tab</label>
+      <default></default>
+    </entry>
     <entry name="hideInactive" type="Bool">
             <default>true</default>
         </entry>

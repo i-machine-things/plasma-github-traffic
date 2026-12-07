@@ -14,6 +14,7 @@ ColumnLayout {
     readonly property bool hasData: t !== null && t.lastFetch !== ""
     readonly property bool showingRepos: root.metric < 2
     readonly property bool showingStatus: root.metric === 3
+    readonly property bool showingActivity: root.metric === 4
     // A status change waiting for the user's confirmation, or null.
     property var pending: null
     readonly property string key: root.metric === 1 ? "clones" : "views"
@@ -47,6 +48,19 @@ ColumnLayout {
 
     // Every selected repository, traffic or not, for the Repos tab.
     readonly property var statusRows: hasData ? t.repos.slice().sort((a, b) => a.label.localeCompare(b.label)) : []
+
+    // "5 min ago", "3 h ago", "2 days ago" for an ISO time.
+    function ago(iso) {
+        const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+        if (minutes < 60) {
+            return i18np("%1 min ago", "%1 min ago", minutes);
+        }
+        const hours = Math.round(minutes / 60);
+        if (hours < 24) {
+            return i18np("%1 h ago", "%1 h ago", hours);
+        }
+        return i18np("%1 day ago", "%1 days ago", Math.round(hours / 24));
+    }
 
     function statusText(repo) {
         const parts = [repo.private ? i18n("Private") : i18n("Public")];
@@ -149,6 +163,10 @@ ColumnLayout {
             PC3.TabButton { text: i18n("Clones") }
             PC3.TabButton { text: i18n("Referrers") }
             PC3.TabButton { text: i18n("Repos") }
+            PC3.TabButton {
+                text: root.unseen > 0 ? i18n("Activity (%1)", root.unseen) : i18n("Activity")
+                font.bold: root.unseen > 0
+            }
         }
 
         Item {
@@ -199,7 +217,7 @@ ColumnLayout {
 
     // ---- Column headers ------------------------------------------------------
     RowLayout {
-        visible: full.hasData && !full.showingStatus
+        visible: full.hasData && !full.showingStatus && !full.showingActivity
                  && (full.showingRepos ? full.repoRows.length > 0 : full.t.referrers.length > 0)
         Layout.fillWidth: true
         Layout.leftMargin: Kirigami.Units.smallSpacing * 2
@@ -275,6 +293,7 @@ ColumnLayout {
             clip: true
             model: full.showingRepos ? full.repoRows
                  : full.showingStatus ? full.statusRows
+                 : full.showingActivity ? root.alerts
                  : (full.hasData ? full.t.referrers : [])
             currentIndex: -1
             // ListView selects row 0 whenever the model changes; only hover should.
@@ -282,7 +301,8 @@ ColumnLayout {
             highlight: PlasmaExtras.Highlight {}
             highlightMoveDuration: 0
             highlightResizeDuration: 0
-            delegate: full.showingRepos ? repoDelegate : full.showingStatus ? statusDelegate : referrerDelegate
+            delegate: full.showingRepos ? repoDelegate : full.showingStatus ? statusDelegate
+                    : full.showingActivity ? activityDelegate : referrerDelegate
 
             HoverHandler {
                 onHoveredChanged: if (!hovered) list.currentIndex = -1
@@ -292,8 +312,11 @@ ColumnLayout {
                 anchors.centerIn: parent
                 width: parent.width - Kirigami.Units.gridUnit * 2
                 visible: full.hasData && list.count === 0
-                iconName: "office-chart-bar"
-                text: full.showingRepos
+                iconName: full.showingActivity ? "dialog-messages" : "office-chart-bar"
+                explanation: full.showingActivity && !Plasmoid.configuration.notifyNew
+                    ? i18n("Notifications for new issues and pull requests are turned off in the settings.") : ""
+                text: full.showingActivity ? i18n("No new issues or pull requests in the last 30 days")
+                    : full.showingRepos
                     ? (root.metric === 1 ? i18n("No clones in this period") : i18n("No views in this period"))
                     : full.showingStatus ? i18n("No repositories")
                     : i18n("No referrers in the last 14 days")
@@ -359,6 +382,62 @@ ColumnLayout {
                     opacity: 0.7
                     font.features: { "tnum": 1 }
                     Layout.preferredWidth: Kirigami.Units.gridUnit * 3
+                }
+            }
+        }
+    }
+
+    Component {
+        id: activityDelegate
+
+        MouseArea {
+            id: activityItem
+            required property var modelData
+            required property int index
+            readonly property var item: modelData
+            readonly property bool fresh: (item.found || "") > root.seenBefore
+
+            width: ListView.view.width
+            height: activityRow.implicitHeight + Kirigami.Units.smallSpacing * 2
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onEntered: ListView.view.currentIndex = index
+            onClicked: Qt.openUrlExternally(item.url)
+
+            RowLayout {
+                id: activityRow
+                anchors.fill: parent
+                anchors.leftMargin: Kirigami.Units.smallSpacing * 2
+                anchors.rightMargin: Kirigami.Units.smallSpacing * 2
+                spacing: Kirigami.Units.smallSpacing * 2
+
+                Kirigami.Icon {
+                    source: activityItem.item.kind === "pr" ? "vcs-merge-request" : "dialog-messages"
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: 2
+                }
+                ColumnLayout {
+                    spacing: 0
+                    Layout.fillWidth: true
+                    PC3.Label {
+                        text: activityItem.item.title ?? ""
+                        font.bold: activityItem.fresh
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    PC3.Label {
+                        text: i18nc("repository #number · author · time",
+                                    "%1 #%2 · %3 · %4",
+                                    activityItem.item.name ?? "", activityItem.item.number ?? "",
+                                    activityItem.item.author ?? "",
+                                    activityItem.item.created ? full.ago(activityItem.item.created) : "")
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.7
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
                 }
             }
         }

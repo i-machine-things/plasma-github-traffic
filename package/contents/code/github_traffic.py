@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 API_HOST = "api.github.com"
 API_WINDOW_DAYS = 14
+ALERT_KEEP_DAYS = 30
 HISTORY_VERSION = 1
 
 
@@ -192,6 +193,7 @@ class History:
         except (OSError, ValueError) as e:
             raise HistoryError("Could not read %s: %s" % (self.path, e))
         if not (isinstance(data, dict) and isinstance(data.get("repos", {}), dict)
+                and isinstance(data.get("alerts", []), list)
                 and all(valid_record(r) for r in data.get("repos", {}).values())):
             raise HistoryError("%s is not a traffic history file" % self.path)
         for r in data.get("repos", {}).values():
@@ -307,6 +309,19 @@ def read_issues(client, full, last, etag=None, max_pages=10):
         if not url:
             break
     return items, new_etag
+
+
+def record_alerts(history, alerts):
+    """Keep announced items for the widget's Activity tab (ALERT_KEEP_DAYS)."""
+    now = dt.datetime.now(dt.timezone.utc)
+    found = now.isoformat(timespec="seconds")
+    cutoff = (now - dt.timedelta(days=ALERT_KEEP_DAYS)).isoformat(timespec="seconds")
+    kept = [a for a in history.data.get("alerts", []) if a.get("found", "") >= cutoff]
+    seen = {(a.get("repo"), a.get("number")) for a in kept}
+    for a in alerts:
+        if (a["repo"], a["number"]) not in seen:
+            kept.append(dict(a, found=found))
+    history.data["alerts"] = kept[-200:]
 
 
 def merge_issues(h, res, login, full, warnings, alerts):
@@ -464,6 +479,7 @@ def fetch(history, args, warnings, alerts):
             h["referrers"] = res["referrers"]
             h["referrersFetched"] = today
 
+    record_alerts(history, alerts)
     if selected and not read:
         raise GitHubError("Could not read traffic for any repository (%s)"
                           % results[0]["error"])
@@ -621,6 +637,7 @@ def summarize(history, args, error, warnings, alerts=()):
         totals[key] = ("partial" if "partial" in found else
                        "exact" if found == {"exact"} and len(repos_out) == 1 else "upTo")
 
+    shown_repos = {r["fullName"] for r in repos_out}
     several_owners = len({r["owner"] for r in repos_out}) > 1
     for r in repos_out:
         r["label"] = r["fullName"] if several_owners else r["name"]
@@ -640,6 +657,10 @@ def summarize(history, args, error, warnings, alerts=()):
         "referrers": sorted(referrers.values(), key=lambda r: (-r["views"], r["referrer"])),
         "referrerWindowDays": API_WINDOW_DAYS,
         "newItems": list(alerts),
+        # Announced items of the repositories shown, newest first.
+        "alerts": sorted((a for a in data.get("alerts", [])
+                          if isinstance(a, dict) and a.get("repo") in shown_repos),
+                         key=lambda a: a.get("created", ""), reverse=True),
     }
 
 
@@ -671,6 +692,7 @@ def check_alerts(history, args):
     warnings, alerts = [], []
     for full, res in results:
         merge_issues(data["repos"][full], res, login, full, warnings, alerts)
+    record_alerts(history, alerts)
     history.save()
     return alerts, warnings
 

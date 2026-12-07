@@ -80,6 +80,10 @@ anything that was already there when the widget first checked a repository.
 More than three at once arrive as a single summary. Archived repositories are
 not checked.
 
+The **Activity** tab lists everything announced in the last 30 days, newest
+first; click one to open it. Until you open that tab, the widget's icon shows a
+badge with the number not seen yet, and the tab shows it too.
+
 In a panel it shows the period's view count; click it for the full view. Middle-click refreshes.
 
 ## Settings

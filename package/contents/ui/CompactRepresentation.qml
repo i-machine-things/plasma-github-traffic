@@ -44,6 +44,26 @@ MouseArea {
             isMask: true
             color: Kirigami.Theme.textColor
 
+            // Alerts not yet seen in the Activity tab.
+            Rectangle {
+                visible: root.unseen > 0 && root.errorText === ""
+                anchors.right: parent.right
+                anchors.top: parent.top
+                width: Math.max(height, badgeText.implicitWidth + 4)
+                height: Math.max(8, Math.round(parent.height * 0.5))
+                radius: height / 2
+                color: Kirigami.Theme.highlightColor
+
+                PC3.Label {
+                    id: badgeText
+                    anchors.centerIn: parent
+                    text: root.unseen > 9 ? "9+" : root.unseen
+                    color: Kirigami.Theme.highlightedTextColor
+                    font.pixelSize: Math.max(7, parent.height * 0.75)
+                    font.bold: true
+                }
+            }
+
             Kirigami.Icon {
                 visible: root.errorText !== ""
                 source: "data-warning"
